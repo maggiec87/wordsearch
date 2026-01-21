@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>📚搜一搜</title>
+<script src="https://cdn.jsdelivr.net/npm/fuse.js@6.6.2"></script>
+<style>
+/* ===== 全局样式 ===== */
+body{font-family:"Microsoft YaHei",Arial,sans-serif;background:#f4f6f8;margin:0;padding:0;}
+header{background:#4a90e2;color:#fff;padding:15px;text-align:center;font-size:1.6em;font-weight:bold;position:relative;}
+.container{max-width:900px;margin:20px auto;padding:0 15px;}
+input,select,button{padding:10px;font-size:16px;margin-bottom:12px;border:1px solid #ccc;border-radius:5px;}
+input:focus,select:focus,button:focus{outline:none;border-color:#4a90e2;}
+button{cursor:pointer;background:#4a90e2;color:#fff;border:none;}
+button:hover{background:#357ABD;}
+.book{background:#fff;padding:15px;margin-bottom:12px;border-radius:8px;box-shadow:0 2px 5px rgba(0,0,0,0.1);}
+.title{font-weight:bold;color:#2c3e50;cursor:pointer;font-size:1.1em;margin-bottom:5px;}
+.sentence{margin:5px 0;font-size:0.95em;cursor:pointer;}
+.sentence:hover{background:#f0f8ff;}
+mark{background:#ffeb3b;color:#000;}
+#fullTextModal{display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.7);overflow:auto;z-index:100;}
+#fullTextContent{background:#fff;margin:40px auto;padding:20px;max-width:90%;border-radius:8px;position:relative;}
+#closeModal{position:absolute;top:15px;right:20px;cursor:pointer;font-size:20px;font-weight:bold;color:#333;}
+#pagination{margin-top:10px;text-align:center;}
+#pagination button{margin:0 5px;}
+.fontControl{position:absolute;top:10px;right:10px;font-size:14px;}
+.fontControl button, .fontControl select{background:#fff;color:#4a90e2;border:1px solid #4a90e2;font-weight:bold;margin-left:5px;padding:3px 6px;}
+@media(max-width:600px){
+  header{font-size:1.3em;}
+  input,select,button{font-size:14px;padding:8px;}
+  .sentence{font-size:0.9em;}
+  #fullTextContent{margin:20px auto;padding:15px;}
+}
+</style>
+</head>
+<body>
+
+<header>
+📚 搜一搜
+<div class="fontControl">
+字号：
+<button id="fontMinus">-</button>
+<button id="fontReset">重置</button>
+<button id="fontPlus">+</button>
+字体：
+<select id="fontSelect">
+<option value="Arial, sans-serif">Arial</option>
+<option value="'Times New Roman', serif">Times New Roman</option>
+<option value="'Courier New', monospace">Courier New</option>
+</select>
+</div>
+</header>
+
+<div class="container">
+  <input id="searchInput" placeholder="请输入关键词">
+  <select id="bookFilter"><option value="">🔹 全部书籍</option></select>
+  <div id="results"></div>
+</div>
+
+<!-- 弹窗 -->
+<div id="fullTextModal">
+  <div id="fullTextContent">
+    <span id="closeModal">✖</span>
+    <h2 id="modalTitle"></h2>
+    <pre id="modalText" style="white-space: pre-wrap;"></pre>
+    <div id="pagination">
+      <button id="prevPage">上一页</button>
+      <span id="pageInfo"></span>
+      <button id="nextPage">下一页</button>
+    </div>
+  </div>
+</div>
+
+<script>
+let data=[], currentBook=null, searchQuery="", currentPage=0, linesPerPage=30;
+let baseFontSize=16;
+
+fetch("corpus.json").then(r=>r.json()).then(d=>{
+  data=d;
+
+  const filter=document.getElementById("bookFilter");
+  data.forEach(book=>{
+    const opt=document.createElement("option");
+    opt.value=book.title;
+    opt.textContent=book.title;
+    filter.appendChild(opt);
+  });
+
+  const fuse=new Fuse(data.flatMap(book=>book.sentences.map((s,i)=>({
+    title:book.title,
+    sentence:s,
+    index:i
+  }))), { keys:["sentence"], threshold:0.4, includeMatches:true });
+
+  const input=document.getElementById("searchInput");
+  const resultsDiv=document.getElementById("results");
+  const modal=document.getElementById("fullTextModal");
+  const modalTitle=document.getElementById("modalTitle");
+  const modalText=document.getElementById("modalText");
+  const closeModal=document.getElementById("closeModal");
+  const prevPageBtn=document.getElementById("prevPage");
+  const nextPageBtn=document.getElementById("nextPage");
+  const pageInfo=document.getElementById("pageInfo");
+
+  const fontMinus=document.getElementById("fontMinus");
+  const fontPlus=document.getElementById("fontPlus");
+  const fontReset=document.getElementById("fontReset");
+  const fontSelect=document.getElementById("fontSelect");
+
+  function updateFont(size){
+    resultsDiv.style.fontSize=size+"px";
+    modalText.style.fontSize=size+"px";
+  }
+
+  function updateFontFamily(family){
+    resultsDiv.style.fontFamily = family;
+    modalText.style.fontFamily = family;
+  }
+
+  fontMinus.onclick=()=>{baseFontSize=Math.max(10,baseFontSize-1); updateFont(baseFontSize);}
+  fontPlus.onclick=()=>{baseFontSize+=1; updateFont(baseFontSize);}
+  fontReset.onclick=()=>{baseFontSize=16; updateFont(baseFontSize);}
+  fontSelect.onchange=()=>{updateFontFamily(fontSelect.value);};
+
+  closeModal.onclick=()=>modal.style.display="none";
+
+  function renderResults(){
+    resultsDiv.innerHTML="";
+    if(!searchQuery) return;
+
+    let hits=fuse.search(searchQuery,{limit:200});
+    hits = hits.filter(r => r.item.sentence.toLowerCase().includes(searchQuery.toLowerCase()));
+    if(filter.value) hits = hits.filter(r=>r.item.title===filter.value);
+
+    const grouped={};
+    hits.forEach(r=>{
+      const t=r.item.title;
+      if(!grouped[t]) grouped[t]=[];
+      grouped[t].push(r.item.index);
+    });
+
+    Object.keys(grouped).forEach(title=>{
+      const book=data.find(b=>b.title===title);
+      const indices=grouped[title];
+      const showCount=Math.min(5,indices.length);
+
+      const div=document.createElement("div");
+      div.className="book";
+
+      // 用一个span包裹，以便收起
+      const summarySpan = document.createElement("span");
+      summarySpan.className = "summarySentences";
+
+      function renderSummary() {
+        summarySpan.innerHTML = "";
+        for(let i=0;i<showCount;i++){
+          const idx=indices[i];
+          const start=Math.max(0,idx-1), end=Math.min(book.sentences.length,idx+2);
+          const contextSentences = book.sentences.slice(start,end);
+          const matchSentence = book.sentences[idx];
+          const regex = new RegExp(`(${searchQuery})`,"gi");
+          contextSentences[start===idx?0:1] = matchSentence.replace(regex,"<mark>$1</mark>");
+          const display = contextSentences.join(" ");
+          const p=document.createElement("div");
+          p.className="sentence";
+          p.innerHTML=`${i+1}、${display}`;
+          p.onclick=()=>{showFullText(book,searchQuery,idx);};
+          summarySpan.appendChild(p);
+        }
+      }
+
+      renderSummary();
+
+      div.innerHTML=`<div class="title">${title} (出现次数: ${indices.length})</div>`;
+      div.querySelector(".title").onclick=()=>{showFullText(book,searchQuery,indices[0]);};
+      div.appendChild(summarySpan);
+
+      if(indices.length>5){
+        const moreDiv=document.createElement("div"); 
+        moreDiv.style.textAlign="right";
+        const link=document.createElement("a");
+        link.href="#";
+        link.textContent="更多 >>>";
+        let expanded=false;
+        link.onclick=(e)=>{
+          e.preventDefault();
+          if(!expanded){
+            indices.forEach((idx,i)=>{
+              if(i<showCount) return; // 前5条已显示
+              const start=Math.max(0,idx-1), end=Math.min(book.sentences.length,idx+2);
+              const contextSentences = book.sentences.slice(start,end);
+              const matchSentence = book.sentences[idx];
+              const regex = new RegExp(`(${searchQuery})`,"gi");
+              contextSentences[start===idx?0:1] = matchSentence.replace(regex,"<mark>$1</mark>");
+              const display = contextSentences.join(" ");
+              const p=document.createElement("div");
+              p.className="sentence";
+              p.innerHTML=`${i+1}、${display}`;
+              p.onclick=()=>{showFullText(book,searchQuery,idx);};
+              summarySpan.appendChild(p);
+            });
+            link.textContent="<<< 收起 ";
+            expanded=true;
+          } else {
+            renderSummary();
+            link.textContent="更多 >>>";
+            expanded=false;
+          }
+        };
+        moreDiv.appendChild(link);
+        div.appendChild(moreDiv);
+      }
+
+      resultsDiv.appendChild(div);
+    });
+  }
+
+  function showFullText(book,query,idx){
+    currentBook=book;
+    const lines=book.full_text.split(/\r?\n/);
+    currentBook.pages=[];
+    for(let i=0;i<lines.length;i+=linesPerPage){currentBook.pages.push(lines.slice(i,i+linesPerPage));}
+    currentPage=Math.floor(idx/linesPerPage);
+    modalTitle.textContent=book.title;
+    renderPage(query,idx);
+    modal.style.display="block";
+  }
+
+  function renderPage(query,highlightIdx=null){
+    if(!currentBook) return;
+    const pageLines=currentBook.pages[currentPage];
+    const regex=new RegExp(`(${query})`,"gi");
+    modalText.innerHTML=pageLines.map(line=>line.replace(regex,"<mark>$1</mark>")).join("\n");
+    pageInfo.textContent=`第 ${currentPage+1} 页 / 共 ${currentBook.pages.length} 页`;
+    if(highlightIdx!==null){
+      setTimeout(()=>{const mark=modalText.querySelector("mark"); if(mark) mark.scrollIntoView({behavior:"smooth",block:"center"});},50);
+    }
+  }
+
+  prevPageBtn.onclick=()=>{if(currentBook && currentPage>0){currentPage--; renderPage(searchQuery);}};
+  nextPageBtn.onclick=()=>{if(currentBook && currentPage<currentBook.pages.length-1){currentPage++; renderPage(searchQuery);}};
+  input.addEventListener("input",()=>{searchQuery=input.value.trim(); renderResults();});
+  filter.addEventListener("change",()=>{renderResults();});
+});
+</script>
+
+</body>
+</html>
